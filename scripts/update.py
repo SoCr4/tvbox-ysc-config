@@ -194,6 +194,58 @@ def clean_display_name(name, fallback=""):
     fb = re.sub(r"[^0-9A-Za-z\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]+", " ", str(fallback or ""))
     return re.sub(r"\s+", " ", fb).strip()
 
+def order_parses(parses):
+    """解析接口排序：能响应的自动解析排前面，死的靠后/删除。
+
+    背景：聚合来的 type=1（JSON）解析多为共享 key 接口，死得很快；
+    全挂时客户端只能退回网页嗅探。每次更新时逐个探测：
+    - type=3 聚合（Json聚合/Web聚合）保持最前；
+    - 探测有响应的 type=1 次之，type=0 网页解析再次；
+    - 超时/连不上的 type=1 放最后（探测机在海外，国内可能仍可用，不删）；
+    - 返回 404 的视为已下线，直接删除。
+    顺带把解析地址里的非 ASCII 字符做百分号编码（裸中文路径部分客户端请求失败）。
+    """
+    import concurrent.futures
+
+    sample = urllib.parse.quote("https://v.qq.com/x/cover/mzc00200abc.html", safe="")
+
+    def probe(item):
+        url = str(item.get("url") or "")
+        # 地址百分号编码（保留已有 %XX 与查询串结构）
+        item = dict(item)
+        item["url"] = urllib.parse.quote(url, safe=":/?&=#%+@!$'()*+,;[]-._~")
+        if item.get("type") != 1:
+            return item, None
+        try:
+            resp = requests.get(
+                item["url"] + sample,
+                headers={"User-Agent": "okhttp/4.1.0"},
+                timeout=8,
+            )
+            return item, resp.status_code
+        except Exception:
+            return item, 0
+
+    dicts = [p for p in parses if isinstance(p, dict)]
+    others = [p for p in parses if not isinstance(p, dict)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        probed = list(pool.map(probe, dicts))
+
+    def rank(pair):
+        item, status = pair
+        if item.get("type") == 3:
+            return 0
+        if item.get("type") == 1 and status == 200:
+            return 1
+        if item.get("type") == 0:
+            return 2
+        return 3
+
+    kept = [(i, s) for i, s in probed if s != 404]
+    kept.sort(key=rank)  # 稳定排序，同档保持上游原序
+    return [i for i, _s in kept] + others
+
+
 def merge_configs(fetched):
     """把多个单仓配置合并成一个聚合单仓：
     - 以第一个成功源为基底（保留 spider/logo/wallpaper 等）
@@ -301,7 +353,8 @@ def merge_configs(fetched):
             item = dict(item)
             item["name"] = "解析"
         cleaned_parses.append(item)
-    merged["parses"] = cleaned_parses
+    # 探测排序：能用的自动解析排前面，404 的删除（见 order_parses）
+    merged["parses"] = order_parses(cleaned_parses)
 
     # 去掉相对路径的直播源（合并后指向不存在的本地文件，只会拖慢加载）
     merged["lives"] = [
