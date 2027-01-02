@@ -293,6 +293,15 @@ def merge_configs(fetched):
             if isinstance(s.get("ext"), (dict, list)):
                 # FongMi 系源把 ext 写成对象，原版 TVBox 按字符串解析会整份失败
                 s["ext"] = json.dumps(s["ext"], ensure_ascii=False)
+            # 上游有把数字字段写成字符串的（changeable/playerType 等），
+            # 原版 TVBox 严格解析会报「解析配置失败」，统一转 int，转不了删字段
+            for _f in ("type", "searchable", "quickSearch", "changeable",
+                       "filterable", "timeout", "playerType"):
+                if _f in s and not isinstance(s[_f], int):
+                    try:
+                        s[_f] = int(s[_f])
+                    except (TypeError, ValueError):
+                        del s[_f]
             if api.startswith("csp_"):
                 jar = s.get("jar")
                 # 标记站点自带 jar：去重时仍按原语义区分（聚合补的 jar 不参与）
