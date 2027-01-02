@@ -412,12 +412,30 @@ def merge_configs(fetched):
 
 
 
-def make_lite(merged, limit=150):
-    """精简版：只留可搜索站点前 limit 个 + 豆瓣/推送等功能站，解析只留前 20 个，打开更快。"""
+def make_lite(merged, limit=150, search_limit=40):
+    """精简版：只留可搜索站点前 limit 个 + 豆瓣/推送等功能站，解析只留前 20 个，打开更快。
+
+    搜索并发收敛：148 个站同时搜索会把原版 TVBox 冲到黑屏重启，
+    精简版只保留前 search_limit 个非 JS 站可搜索，其余仍可浏览但不参与搜索；
+    quickSearch 全部关掉，避免详情页再触发一轮并发快搜。
+    """
     lite = dict(merged)
     head = [s for s in merged.get("sites", []) if s.get("key") in ("豆瓣", "push_agent")]
     rest = [s for s in merged.get("sites", []) if s.get("searchable") == 1 and s not in head]
-    lite["sites"] = (head + rest)[:limit]
+    sites = []
+    searched = 0
+    for s in (head + rest)[:limit]:
+        s = dict(s)
+        s["quickSearch"] = 0
+        if s.get("key") in ("豆瓣", "push_agent"):
+            s["searchable"] = 0
+        elif ".js" in str(s.get("api") or "") or searched >= search_limit:
+            s["searchable"] = 0
+        else:
+            s["searchable"] = 1
+            searched += 1
+        sites.append(s)
+    lite["sites"] = sites
     lite["parses"] = (merged.get("parses") or [])[:20]
     lite["warningText"] = "精简版配置（只留常用站点，打开更快），仅供学习交流，请勿商用"
     return lite
