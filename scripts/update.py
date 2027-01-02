@@ -199,7 +199,7 @@ def order_parses(parses):
 
     背景：聚合来的 type=1（JSON）解析多为共享 key 接口，死得很快；
     全挂时客户端只能退回网页嗅探。每次更新时逐个探测：
-    - type=3 聚合（Json聚合/Web聚合）保持最前；
+    - type=3 聚合（Json聚合/Web聚合）只有 FongMi 系认，原版 TVBox 不认，排最后；
     - 探测有响应的 type=1 次之，type=0 网页解析再次；
     - 超时/连不上的 type=1 放最后（探测机在海外，国内可能仍可用，不删）；
     - 返回 404 的视为已下线，直接删除。
@@ -213,6 +213,11 @@ def order_parses(parses):
         url = str(item.get("url") or "")
         # 地址百分号编码（保留已有 %XX 与查询串结构）
         item = dict(item)
+        # 上游有把 type 写成字符串 "1" 的，严格解析的客户端会整份配置加载失败
+        try:
+            item["type"] = int(item.get("type"))
+        except (TypeError, ValueError):
+            item["type"] = 0
         item["url"] = urllib.parse.quote(url, safe=":/?&=#%+@!$'()*+,;[]-._~")
         if item.get("type") != 1:
             return item, None
@@ -234,7 +239,7 @@ def order_parses(parses):
     def rank(pair):
         item, status = pair
         if item.get("type") == 3:
-            return 0
+            return 4
         if item.get("type") == 1 and status == 200:
             return 1
         if item.get("type") == 0:
@@ -279,7 +284,16 @@ def merge_configs(fetched):
             if not isinstance(s, dict):
                 continue
             s = dict(s)
-            if str(s.get("api") or "").startswith("csp_"):
+            api = str(s.get("api") or "")
+            if api.startswith("./") and source_url:
+                # JS 爬虫 api 是相对路径时按源配置地址解析，合并后才找得到
+                s["api"] = urllib.parse.urljoin(idn_encode(source_url), api)
+            if str(s.get("ext") or "").startswith("./") and source_url:
+                s["ext"] = urllib.parse.urljoin(idn_encode(source_url), s["ext"])
+            if isinstance(s.get("ext"), (dict, list)):
+                # FongMi 系源把 ext 写成对象，原版 TVBox 按字符串解析会整份失败
+                s["ext"] = json.dumps(s["ext"], ensure_ascii=False)
+            if api.startswith("csp_"):
                 jar = s.get("jar")
                 # 标记站点自带 jar：去重时仍按原语义区分（聚合补的 jar 不参与）
                 s["_own_jar"] = jar
